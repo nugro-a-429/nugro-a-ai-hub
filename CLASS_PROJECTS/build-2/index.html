@@ -110,11 +110,11 @@
     <form id="auth-form" onsubmit="return false;">
       <div class="form-group">
         <label for="email">Email address</label>
-        <input type="email" id="email" placeholder="you@example.com" required />
+        <input type="email" id="email" maxlength="100" placeholder="you@example.com" required />
       </div>
       <div class="form-group">
         <label for="password">Password</label>
-        <input type="password" id="password" placeholder="Min 8 chars (1 upper, 1 lower, 1 number)" required />
+        <input type="password" id="password" maxlength="72" placeholder="Min 8 chars (1 upper, 1 lower, 1 number)" required />
       </div>
       <div class="btn-group">
         <button type="button" id="btn-signin" class="btn-primary">Sign In</button>
@@ -170,7 +170,7 @@
     <div id="username-alert" class="alert alert-danger"></div>
     <div class="form-group">
       <label for="input-username">Username</label>
-      <input type="text" id="input-username" placeholder="e.g. soundmaster99" />
+      <input type="text" id="input-username" maxlength="30" placeholder="e.g. soundmaster99" />
     </div>
     <button type="button" id="btn-save-username" class="btn-primary" style="width:100%;">Save Username & Continue</button>
   </div>
@@ -221,7 +221,7 @@
 
     <!-- Search Section -->
     <div id="search-container" class="search-section">
-      <input type="text" id="search-input" placeholder="🔎 Search clips by title..." />
+      <input type="text" id="search-input" maxlength="60" placeholder="🔎 Search clips by title..." />
     </div>
 
     <!-- Upload Form -->
@@ -232,7 +232,7 @@
 
       <div class="form-group">
         <label for="clip-title">Title / Label</label>
-        <input type="text" id="clip-title" placeholder="e.g., Victory Sound Effect" />
+        <input type="text" id="clip-title" maxlength="80" placeholder="e.g., Victory Sound Effect" />
       </div>
 
       <div class="form-group">
@@ -255,7 +255,7 @@
         <div id="admin-success" class="alert alert-success"></div>
 
         <div class="form-group" style="display:flex; gap:0.5rem;">
-          <input type="text" id="input-admin-username" placeholder="Enter @username to make admin" />
+          <input type="text" id="input-admin-username" maxlength="30" placeholder="Enter @username to make admin" />
           <button type="button" id="btn-add-admin" class="btn-primary" style="flex:none;">Add Admin</button>
         </div>
 
@@ -277,7 +277,7 @@
         <div id="mod-success" class="alert alert-success"></div>
 
         <div class="form-group" style="display:flex; gap:0.5rem;">
-          <input type="text" id="input-mod-username" placeholder="Enter @username to make moderator" />
+          <input type="text" id="input-mod-username" maxlength="30" placeholder="Enter @username to make moderator" />
           <button type="button" id="btn-add-mod" class="btn-primary" style="flex:none;">Add Mod</button>
         </div>
 
@@ -304,14 +304,14 @@
 
         <!-- Manual Warn by @username -->
         <div style="display:flex; gap:0.5rem; flex-wrap:wrap; margin-bottom:1rem;">
-          <input type="text" id="input-warn-username" placeholder="@username to warn" style="flex:1; min-width:140px;" />
-          <input type="text" id="input-warn-reason" placeholder="Reason (e.g. false reports, bad audio)" style="flex:2; min-width:200px;" />
+          <input type="text" id="input-warn-username" maxlength="30" placeholder="@username to warn" style="flex:1; min-width:140px;" />
+          <input type="text" id="input-warn-reason" maxlength="200" placeholder="Reason (e.g. false reports, bad audio)" style="flex:2; min-width:200px;" />
           <button type="button" id="btn-manual-warn" class="btn-warning" style="flex:none;">⚠️ Issue Warning</button>
         </div>
 
         <!-- Search Warned Users -->
         <div class="form-group" style="margin-bottom:0.75rem;">
-          <input type="text" id="search-warned-input" placeholder="🔎 Search warned users by @username or reason..." />
+          <input type="text" id="search-warned-input" maxlength="60" placeholder="🔎 Search warned users by @username or reason..." />
         </div>
 
         <div id="warned-users-list">
@@ -321,12 +321,15 @@
 
       <!-- Reports Queue (Visible to Owners, Admins, and Moderators) -->
       <div class="settings-box">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.5rem;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem; margin-bottom:0.5rem;">
           <h3 style="font-size:1rem;">🚩 User Reports Queue</h3>
-          <button type="button" id="btn-refresh-reports" class="btn-secondary btn-sm">Refresh</button>
+          <div style="display:flex; gap:0.4rem;">
+            <button type="button" id="btn-ai-scan-all" class="btn-primary btn-sm">🤖 AI Scan Queue</button>
+            <button type="button" id="btn-refresh-reports" class="btn-secondary btn-sm">Refresh</button>
+          </div>
         </div>
         <p style="font-size:0.85rem; color:var(--text-muted); margin-bottom:0.75rem;">
-          Review reported sounds, see who submitted each report, and issue warnings for rule violations or false reports.
+          AI automatically sorts High-Severity reports to the top. Cooldown: 3 minutes per scan.
         </p>
         <div id="reports-list">
           <p style="font-size:0.85rem; color:var(--text-muted);">Loading reports...</p>
@@ -388,12 +391,12 @@
 
         <div class="form-group">
           <label for="current-password">Current Password</label>
-          <input type="password" id="current-password" placeholder="Enter your current password" />
+          <input type="password" id="current-password" maxlength="72" placeholder="Enter your current password" />
         </div>
 
         <div class="form-group">
           <label for="new-password">New Password</label>
-          <input type="password" id="new-password" placeholder="At least 8 chars (1 upper, 1 lower, 1 number)" />
+          <input type="password" id="new-password" maxlength="72" placeholder="At least 8 chars (1 upper, 1 lower, 1 number)" />
         </div>
 
         <button type="button" id="btn-change-password" class="btn-primary" style="width:100%;">Update Password</button>
@@ -421,6 +424,6 @@
   </footer>
 
   <script src="config.js"></script>
-  <script src="app.js?v=22"></script>
+  <script src="app.js?v=23"></script>
 </body>
 </html>

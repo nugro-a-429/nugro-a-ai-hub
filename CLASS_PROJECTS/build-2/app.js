@@ -71,6 +71,7 @@ const warnedUsersList = document.getElementById('warned-users-list');
 
 const reportsList = document.getElementById('reports-list');
 const btnRefreshReports = document.getElementById('btn-refresh-reports');
+const btnAiScanAll = document.getElementById('btn-ai-scan-all');
 
 const blockedUsersList = document.getElementById('blocked-users-list');
 
@@ -98,8 +99,13 @@ let isModerator = false;
 let currentView = 'personal';
 let cachedClips = [];
 let cachedWarnings = [];
+let cachedReports = [];
 let hiddenClipIds = new Set();
 let blockedUserIds = new Set();
+
+// AI Cooldown Timer (3 Minutes)
+const AI_COOLDOWN_MS = 3 * 60 * 1000;
+let cooldownInterval = null;
 
 // Global Lookup Maps for Authors & Roles
 let profilesMap = {};
@@ -151,6 +157,103 @@ function getUserRoleInfo(uid) {
   return { label: 'Member', className: 'role-member' };
 }
 
+// AI Scan Cooldown Helpers
+function startAiCooldownTimer(untilTimestamp) {
+  if (!btnAiScanAll) return;
+  localStorage.setItem('soundshare_ai_cooldown_until', String(untilTimestamp));
+
+  if (cooldownInterval) clearInterval(cooldownInterval);
+
+  const tick = () => {
+    const remainingMs = untilTimestamp - Date.now();
+    if (remainingMs <= 0) {
+      clearInterval(cooldownInterval);
+      cooldownInterval = null;
+      btnAiScanAll.disabled = false;
+      btnAiScanAll.textContent = '🤖 AI Scan Queue';
+      return;
+    }
+    const mins = Math.floor(remainingMs / 60000);
+    const secs = Math.floor((remainingMs % 60000) / 1000);
+    btnAiScanAll.disabled = true;
+    btnAiScanAll.textContent = `⏳ Cooldown: ${mins}m ${secs < 10 ? '0' : ''}${secs}s`;
+  };
+
+  tick();
+  cooldownInterval = setInterval(tick, 1000);
+}
+
+// Resume cooldown if page was refreshed during the 3-minute window
+const savedCooldownUntil = Number(localStorage.getItem('soundshare_ai_cooldown_until') || 0);
+if (savedCooldownUntil > Date.now()) {
+  startAiCooldownTimer(savedCooldownUntil);
+}
+
+// Single AI Scan Queue Button (batches up to 10 unscanned reports)
+if (btnAiScanAll) {
+  btnAiScanAll.addEventListener('click', async () => {
+    if (!window.TRIAGE_FUNCTION_URL) {
+      alert('Missing TRIAGE_FUNCTION_URL in config.js');
+      return;
+    }
+
+    const unscanned = cachedReports.filter(r => !r.ai_severity || r.ai_severity === 'UNSCANNED');
+    if (unscanned.length === 0) {
+      alert('All current reports have already been scanned by AI!');
+      return;
+    }
+
+    btnAiScanAll.disabled = true;
+    btnAiScanAll.textContent = `🤖 Scanning ${Math.min(unscanned.length, 10)} report(s)...`;
+
+    try {
+      const { data: sessionData } = await client.auth.getSession();
+      const token = sessionData?.session?.access_token;
+
+      const payloadReports = unscanned.slice(0, 10).map(r => ({
+        id: r.id,
+        clipTitle: String(r.clips?.title || '(Clip removed)').slice(0, 80),
+        reason: String(r.reason || '').slice(0, 60),
+        details: String(r.details || '').slice(0, 250)
+      }));
+
+      const res = await fetch(window.TRIAGE_FUNCTION_URL, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`,
+          'apikey': window.SUPABASE_ANON_KEY
+        },
+        body: JSON.stringify({ reports: payloadReports })
+      });
+
+      const data = await res.json();
+
+      if (res.status === 429 && data.secondsLeft) {
+        startAiCooldownTimer(Date.now() + data.secondsLeft * 1000);
+        alert(data.error);
+        return;
+      }
+
+      if (!res.ok) throw new Error(data.error || 'AI scan failed');
+
+      for (const item of (data.results || [])) {
+        await client.from('reports').update({
+          ai_severity: item.severity,
+          ai_summary: String(item.summary || '').slice(0, 200)
+        }).eq('id', item.id);
+      }
+
+      startAiCooldownTimer(Date.now() + AI_COOLDOWN_MS);
+      await loadReports();
+    } catch (err) {
+      alert(`AI Scan Error: ${err.message}`);
+      btnAiScanAll.disabled = false;
+      btnAiScanAll.textContent = '🤖 AI Scan Queue';
+    }
+  });
+}
+
 // Issue Warning Helper (Owners & Admins)
 async function issueWarning(targetUserId, defaultPromptText) {
   if (!isOwner && !isAdmin) return;
@@ -165,13 +268,13 @@ async function issueWarning(targetUserId, defaultPromptText) {
     return;
   }
 
-  const reason = prompt(`Issue warning to ${targetName}.\nEnter reason:`, defaultPromptText || '');
+  const reason = prompt(`Issue warning to ${targetName}.\nEnter reason (max 200 chars):`, defaultPromptText || '');
   if (!reason || !reason.trim()) return;
 
   const { error } = await client.from('warnings').insert({
     user_id: targetUserId,
     issued_by: currentUser.id,
-    reason: reason.trim()
+    reason: reason.trim().slice(0, 200)
   });
 
   if (error) {
@@ -189,8 +292,8 @@ if (btnManualWarn) {
     manualWarnAlert.style.display = 'none';
     manualWarnSuccess.style.display = 'none';
 
-    const targetUsername = inputWarnUsername.value.trim().toLowerCase().replace(/^@/, '');
-    const reason = inputWarnReason.value.trim();
+    const targetUsername = inputWarnUsername.value.trim().toLowerCase().replace(/^@/, '').slice(0, 30);
+    const reason = inputWarnReason.value.trim().slice(0, 200);
 
     if (!targetUsername) {
       manualWarnAlert.textContent = 'Please enter a @username.';
@@ -272,8 +375,8 @@ async function loadMyWarningsBanner() {
 // Auth Event Handlers
 btnSignUp.addEventListener('click', async () => {
   clearAuthAlerts();
-  const email = emailInput.value.trim();
-  const password = passwordInput.value;
+  const email = emailInput.value.trim().slice(0, 100);
+  const password = passwordInput.value.slice(0, 72);
 
   if (!email || !password) return showAuthError('Please enter email and password.');
   if (!validatePassword(password)) {
@@ -287,8 +390,8 @@ btnSignUp.addEventListener('click', async () => {
 
 btnSignIn.addEventListener('click', async () => {
   clearAuthAlerts();
-  const email = emailInput.value.trim();
-  const password = passwordInput.value;
+  const email = emailInput.value.trim().slice(0, 100);
+  const password = passwordInput.value.slice(0, 72);
   if (!email || !password) return showAuthError('Please enter email and password.');
 
   const { error } = await client.auth.signInWithPassword({ email, password });
@@ -313,8 +416,8 @@ btnChangePassword.addEventListener('click', async () => {
   settingsAlert.style.display = 'none';
   settingsSuccess.style.display = 'none';
 
-  const currentPassword = currentPasswordInput.value;
-  const newPassword = newPasswordInput.value;
+  const currentPassword = currentPasswordInput.value.slice(0, 72);
+  const newPassword = newPasswordInput.value.slice(0, 72);
 
   if (!currentPassword) {
     settingsAlert.textContent = 'Please enter your current password.';
@@ -406,7 +509,7 @@ btnDeleteMyData.addEventListener('click', async () => {
 // Username Prompt Handler
 btnSaveUsername.addEventListener('click', async () => {
   usernameAlert.style.display = 'none';
-  const username = inputUsername.value.trim().toLowerCase();
+  const username = inputUsername.value.trim().toLowerCase().slice(0, 30);
 
   if (!username || username.length < 3) {
     usernameAlert.textContent = 'Username must be at least 3 characters long.';
@@ -525,7 +628,6 @@ function renderWarnedUsersList() {
   if (!isOwner && !isAdmin) return;
   const searchTerm = (searchWarnedInput?.value || '').trim().toLowerCase().replace(/^@/, '');
 
-  // Group warnings by user_id (users with 0 warns do not appear)
   const grouped = {};
   cachedWarnings.forEach(w => {
     if (!grouped[w.user_id]) {
@@ -538,10 +640,8 @@ function renderWarnedUsersList() {
     grouped[w.user_id].warnings.push(w);
   });
 
-  // Sort from MOST warns to LEAST warns
   let sortedUsers = Object.values(grouped).sort((a, b) => b.warnings.length - a.warnings.length);
 
-  // Filter by searched username or warning reason
   if (searchTerm) {
     sortedUsers = sortedUsers.filter(entry => {
       const matchesUser = entry.username.toLowerCase().includes(searchTerm);
@@ -596,12 +696,10 @@ function renderWarnedUsersList() {
       <div>${reasonsHtml}</div>
     `;
 
-    // Issue another warning
     card.querySelector('.btn-warn-again').addEventListener('click', () => {
       issueWarning(entry.user_id, '');
     });
 
-    // Clear individual warning
     card.querySelectorAll('.btn-clear-single-warn').forEach(btn => {
       btn.addEventListener('click', async () => {
         const wid = btn.getAttribute('data-wid');
@@ -611,7 +709,6 @@ function renderWarnedUsersList() {
       });
     });
 
-    // Owner-Only Ban & Permanently Delete User Account
     const banBtn = card.querySelector('.btn-ban-user');
     if (banBtn) {
       banBtn.addEventListener('click', async () => {
@@ -620,7 +717,6 @@ function renderWarnedUsersList() {
         );
         if (!confirmed) return;
 
-        // Clean up their storage files first
         const { data: theirClips } = await client
           .from('clips')
           .select('file_path')
@@ -633,7 +729,6 @@ function renderWarnedUsersList() {
           }
         }
 
-        // Delete auth.users account via Owner-only RPC (cascades profile, clips, warnings)
         const { error: banErr } = await client.rpc('ban_user_account', {
           target_user_id: entry.user_id
         });
@@ -725,7 +820,7 @@ if (btnAddAdmin) {
     adminAlert.style.display = 'none';
     adminSuccess.style.display = 'none';
 
-    const targetUsername = inputAdminUsername.value.trim().toLowerCase().replace(/^@/, '');
+    const targetUsername = inputAdminUsername.value.trim().toLowerCase().replace(/^@/, '').slice(0, 30);
     if (!targetUsername) {
       adminAlert.textContent = 'Please enter a username.';
       adminAlert.style.display = 'block';
@@ -802,7 +897,7 @@ if (btnAddMod) {
     modAlert.style.display = 'none';
     modSuccess.style.display = 'none';
 
-    const targetUsername = inputModUsername.value.trim().toLowerCase().replace(/^@/, '');
+    const targetUsername = inputModUsername.value.trim().toLowerCase().replace(/^@/, '').slice(0, 30);
     if (!targetUsername) {
       modAlert.textContent = 'Please enter a username.';
       modAlert.style.display = 'block';
@@ -841,7 +936,7 @@ if (btnAddMod) {
   });
 }
 
-// Staff Panel: Load & Manage Reports
+// Staff Panel: Load & Manage Reports (Sorted by AI Severity)
 if (btnRefreshReports) {
   btnRefreshReports.addEventListener('click', loadReports);
 }
@@ -852,7 +947,7 @@ async function loadReports() {
 
   const { data: reports, error } = await client
     .from('reports')
-    .select('id, clip_id, reported_user_id, reporter_id, reason, details, status, created_at, clips(title, file_path)')
+    .select('id, clip_id, reported_user_id, reporter_id, reason, details, status, ai_severity, ai_summary, created_at, clips(title, file_path)')
     .order('created_at', { ascending: false });
 
   if (error) {
@@ -860,25 +955,47 @@ async function loadReports() {
     return;
   }
 
-  if (!reports || reports.length === 0) {
+  cachedReports = reports || [];
+
+  if (cachedReports.length === 0) {
     reportsList.innerHTML = '<p style="font-size:0.85rem; color:var(--text-muted);">No reports submitted yet.</p>';
     return;
   }
 
+  // Sort HIGH severity to the very top, then MEDIUM, UNSCANNED, LOW
+  const rank = { HIGH: 1, MEDIUM: 2, UNSCANNED: 3, LOW: 4 };
+  cachedReports.sort((a, b) => {
+    const rA = rank[a.ai_severity || 'UNSCANNED'] || 3;
+    const rB = rank[b.ai_severity || 'UNSCANNED'] || 3;
+    if (rA !== rB) return rA - rB;
+    return new Date(b.created_at) - new Date(a.created_at);
+  });
+
   reportsList.innerHTML = '';
-  reports.forEach(rep => {
+  cachedReports.forEach(rep => {
     const reporterName = profilesMap[rep.reporter_id] ? `@${profilesMap[rep.reporter_id]}` : '@unknown';
     const targetName = profilesMap[rep.reported_user_id] ? `@${profilesMap[rep.reported_user_id]}` : '@unknown';
     const clipTitle = rep.clips?.title || '(Clip removed or unavailable)';
     const dateStr = new Date(rep.created_at).toLocaleString();
+    const sev = rep.ai_severity || 'UNSCANNED';
+
+    const sevStyles = {
+      HIGH: 'background:rgba(239,68,68,0.25); color:#fca5a5; border:1px solid #ef4444;',
+      MEDIUM: 'background:rgba(245,158,11,0.2); color:#fcd34d; border:1px solid #f59e0b;',
+      LOW: 'background:rgba(16,185,129,0.15); color:#6ee7b7; border:1px solid #10b981;',
+      UNSCANNED: 'background:rgba(148,163,184,0.15); color:#94a3b8; border:1px solid #475569;'
+    };
 
     const card = document.createElement('div');
     card.className = 'report-card';
+    if (sev === 'HIGH') card.style.borderColor = '#ef4444';
+
     card.innerHTML = `
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">
         <div>
           <strong style="font-size:0.95rem;">Clip: "${clipTitle}"</strong>
           <span class="status-pill status-${rep.status}" style="margin-left:0.4rem;">${rep.status}</span>
+          <span class="status-pill" style="margin-left:0.3rem; ${sevStyles[sev] || sevStyles.UNSCANNED}">🤖 ${sev}</span>
         </div>
         <span style="font-size:0.75rem; color:var(--text-muted);">${dateStr}</span>
       </div>
@@ -889,6 +1006,11 @@ async function loadReports() {
       <div style="font-size:0.83rem; color:#fcd34d;">
         <strong>Reason:</strong> ${rep.reason} ${rep.details ? `— <em>${rep.details}</em>` : ''}
       </div>
+      ${rep.ai_summary ? `
+        <div style="font-size:0.8rem; color:#a5b4fc; background:rgba(99,102,241,0.1); padding:0.35rem 0.6rem; border-radius:6px;">
+          <strong>🤖 AI Triage:</strong> ${rep.ai_summary}
+        </div>
+      ` : ''}
       <div style="display:flex; gap:0.4rem; flex-wrap:wrap; margin-top:0.25rem;">
         ${rep.clip_id ? `
           <button type="button" class="btn-warning btn-sm btn-rep-hide">🙈 Hide Clip</button>
@@ -1088,7 +1210,7 @@ btnUpload.addEventListener('click', async () => {
   uploadAlert.style.display = 'none';
   uploadSuccess.style.display = 'none';
 
-  const title = clipTitleInput.value.trim() || 'Untitled Clip';
+  const title = (clipTitleInput.value.trim() || 'Untitled Clip').slice(0, 80);
   const file = audioFileInput.files[0];
 
   if (!file) {
@@ -1169,7 +1291,7 @@ async function loadClips() {
 
 // Render Clips
 async function renderClips() {
-  const searchTerm = searchInput.value.trim().toLowerCase();
+  const searchTerm = searchInput.value.trim().toLowerCase().slice(0, 60);
   clipList.innerHTML = '';
 
   const filtered = cachedClips.filter(clip => {
@@ -1273,8 +1395,9 @@ async function renderClips() {
           );
           if (userInputPrompt !== null) {
             sharedUsernames = userInputPrompt
+              .slice(0, 300)
               .split(',')
-              .map(u => u.trim().toLowerCase().replace(/^@/, ''))
+              .map(u => u.trim().toLowerCase().replace(/^@/, '').slice(0, 30))
               .filter(u => u.length > 0);
           } else {
             e.target.value = clip.visibility;
@@ -1311,14 +1434,14 @@ async function renderClips() {
         if (choice.trim() === '1') reason = 'Inappropriate content';
         else if (choice.trim() === '2') reason = 'Spam';
 
-        const details = prompt('Optional details (or click OK to submit):') || '';
+        const details = (prompt('Optional details (max 250 chars, or click OK to submit):') || '').trim().slice(0, 250);
 
         const { error } = await client.from('reports').insert({
           clip_id: clip.id,
           reported_user_id: clip.user_id,
           reporter_id: currentUser.id,
           reason: reason,
-          details: details.trim()
+          details: details
         });
 
         if (error) {
